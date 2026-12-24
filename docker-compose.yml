@@ -25,12 +25,13 @@ services:
 
     restart: always
 
-    # Wait until the web container has applied migrations (the task queue lives in
-    # the database), then start the worker.
+    # Wait until the website is up, then start the worker. Migrations are done by then
+    # (the task queue lives in the database), and the small VM doesn't have to load
+    # Django twice at the same time.
     command:
       - sh
       - -c
-      - until python manage.py migrate --check >/dev/null 2>&1; do echo "worker - waiting for migrations"; sleep 5; done; exec python manage.py qcluster
+      - until python -c "import socket; socket.create_connection(('web', 8000), 3)" 2>/dev/null; do echo "worker - waiting for the website"; sleep 5; done; exec python manage.py qcluster
 
     env_file:
       - .env

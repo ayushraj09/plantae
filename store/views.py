@@ -103,10 +103,13 @@ def search(request):
     return render(request, 'store/store.html', context)
 
 def submit_review(request, product_id):
-    url = request.META.get('HTTP_REFERER')
     product = get_object_or_404(Product, id=product_id)
-    
+    url = request.META.get('HTTP_REFERER') or product.get_url()
+
     if request.method == 'POST':
+        if not request.user.is_authenticated:
+            messages.error(request, 'Please log in to write a review')
+            return redirect('login')
         try:
             # If review exists, update it
             reviews = ReviewRating.objects.get(user__id=request.user.id, product__id=product_id)
@@ -130,5 +133,6 @@ def submit_review(request, product_id):
             else:
                 messages.error(request, 'There was a problem submitting your review')
             return redirect(url)
-    
-    return redirect(url)
+
+    # Opened as a plain link, e.g. by a search engine
+    return redirect(product.get_url())

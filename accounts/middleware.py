@@ -3,6 +3,7 @@ import logging
 
 from django.db import IntegrityError, transaction
 from django.db.models import F
+from django.urls import Resolver404, resolve
 from django.utils import timezone
 
 from .models import Visitor
@@ -26,7 +27,11 @@ def client_ip(request):
 
 def safe_path(request):
     """The path without its query string, and without activation/reset tokens."""
-    match = request.resolver_match
+    try:
+        # Not resolved yet if the rate limit refused the request
+        match = request.resolver_match or resolve(request.path_info)
+    except Resolver404:
+        match = None
     if match and "token" in match.kwargs:
         return "/" + match.route
     return request.path
@@ -48,7 +53,7 @@ class VisitorMiddleware:
 
     def record(self, request):
         ip = client_ip(request)
-        if ip is None:
+        if ip is None or ipaddress.ip_address(ip).is_private:  # e.g. the check in deploy.sh
             return
         values = {
             "last_seen": timezone.now(),
