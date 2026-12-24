@@ -1,6 +1,9 @@
+from datetime import timedelta
+
 from django.contrib import admin
 from django.core.cache import cache
-from .models import Account, UserProfile
+from django.utils import timezone
+from .models import Account, UserProfile, Visitor
 from agent.models import ChatMessage
 from django.contrib.auth.admin import UserAdmin
 from django.utils.html import format_html
@@ -16,15 +19,19 @@ def reset_chat_limit(modeladmin, request, queryset):
     modeladmin.message_user(request, "Chat limits reset for selected users.")
 
 class AccountAdmin(admin.ModelAdmin):
-    list_display = ('email', 'first_name', 'last_name', 'is_active')
+    list_display = ('email', 'first_name', 'last_name', 'created', 'is_active')
     list_display_links = ('email', 'first_name', 'last_name')
     readonly_fields = ('last_login', 'date_joined')
     ordering = ('-date_joined',)
-    list_filter = ('is_active',)
+    list_filter = ('is_active', 'date_joined')
     actions = [reset_chat_limit]
     fieldsets = (
-        (None, {'fields': ('email', 'first_name', 'last_name', 'password')}),
+        (None, {'fields': ('email', 'first_name', 'last_name', 'password', 'date_joined')}),
     )
+
+    @admin.display(description='Account created', ordering='date_joined')
+    def created(self, account):
+        return account.date_joined
 
 class UserProfileAdmin(admin.ModelAdmin):
     def thumbnail(self, object):
@@ -32,5 +39,41 @@ class UserProfileAdmin(admin.ModelAdmin):
     thumbnail.short_description = 'Profile Picture'
     list_display = ('thumbnail', 'user', 'city', 'state', 'country')
 
+ONLINE_WINDOW = timedelta(minutes=5)
+
+class OnlineFilter(admin.SimpleListFilter):
+    title = 'online now'
+    parameter_name = 'online'
+
+    def lookups(self, request, model_admin):
+        return [('yes', 'Yes (last 5 minutes)'), ('no', 'No')]
+
+    def queryset(self, request, queryset):
+        cutoff = timezone.now() - ONLINE_WINDOW
+        if self.value() == 'yes':
+            return queryset.filter(last_seen__gte=cutoff)
+        if self.value() == 'no':
+            return queryset.filter(last_seen__lt=cutoff)
+        return queryset
+
+class VisitorAdmin(admin.ModelAdmin):
+    list_display = ('ip_address', 'online', 'user', 'last_seen', 'first_seen', 'requests', 'last_path', 'user_agent')
+    list_filter = (OnlineFilter, 'last_seen')
+    list_select_related = ('user',)
+    search_fields = ('ip_address', 'user__email', 'user_agent')
+    ordering = ('-last_seen',)
+
+    @admin.display(description='Online now', boolean=True)
+    def online(self, visitor):
+        return visitor.last_seen >= timezone.now() - ONLINE_WINDOW
+
+    # Recorded automatically, so read-only here
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+admin.site.register(Visitor, VisitorAdmin)
 admin.site.register(Account, AccountAdmin)
 admin.site.register(UserProfile, UserProfileAdmin)

@@ -84,3 +84,16 @@ class UserProfile(models.Model):
     
     def full_address(self):
         return f'{self.address_line_1} {self.address_line_2}'
+
+class Visitor(models.Model):
+    """One row per IP address that has used the site; see accounts/middleware.py."""
+    ip_address = models.GenericIPAddressField('IP address', unique=True)
+    user = models.ForeignKey(Account, on_delete=models.SET_NULL, null=True, blank=True, verbose_name='last signed-in account')
+    first_seen = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(db_index=True)
+    requests = models.PositiveIntegerField(default=0)
+    last_path = models.CharField('last page', max_length=200, blank=True)
+    user_agent = models.CharField('browser', max_length=300, blank=True)
+
+    def __str__(self):
+        return self.ip_address
