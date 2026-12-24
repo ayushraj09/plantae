@@ -614,6 +614,7 @@ function startVoiceRecording() {
         }
         
         const audioBlob = new Blob(audioChunks, { type: 'audio/webm' });
+        if (!audioBlob.size) return; // nothing was recorded
         const formData = new FormData();
         formData.append('audio', audioBlob, 'audio.webm');
         

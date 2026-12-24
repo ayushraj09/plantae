@@ -287,8 +287,9 @@ def change_password(request):
 
 @login_required(login_url = 'login')
 def order_detail(request, order_id):
-    order_detail = OrderProduct.objects.filter(order__order_number = order_id)
-    order = Order.objects.get(order_number = order_id)
+    # Only the customer who placed the order may see it
+    order = get_object_or_404(Order, order_number=order_id, user=request.user)
+    order_detail = OrderProduct.objects.filter(order=order)
     subtotal = 0
     for i in order_detail:
         subtotal += i.product_price * i.quantity

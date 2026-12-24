@@ -9,12 +9,48 @@ from .error_logging import log_agent_error, USER_FACING_ERROR
 import json, os
 from django.views.decorators.http import require_POST
 from elevenlabs.client import ElevenLabs
+from elevenlabs.core.api_error import ApiError
 from dotenv import load_dotenv
 from django.core.cache import cache
 from langchain_core.messages import HumanMessage, AIMessage
 from django.utils import timezone
+from PIL import Image
 load_dotenv()
 elevenlabs = ElevenLabs(api_key=os.getenv("ELEVENLABS_API_KEY"))
+
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_TTS_CHARS = 5000
+VOICE_REQUESTS_PER_HOUR = 30  # per user, for speech-to-text and text-to-speech each
+IMAGE_EXTENSIONS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif"}
+
+
+def _image_extension(image):
+    """File extension for an uploaded photo, or None if it isn't really an image."""
+    try:
+        with Image.open(image) as img:
+            extension = IMAGE_EXTENSIONS.get(img.format)
+            img.verify()
+    except Exception:
+        return None
+    image.seek(0)
+    return extension
+
+
+def _voice_denied(request, kind):
+    """Voice calls cost ElevenLabs credits: signed-in users only, with an hourly cap."""
+    if not request.user.is_authenticated:
+        return JsonResponse({"error": "Please log in to use voice."}, status=401)
+    key = f"voice_{kind}_user_{request.user.id}"
+    cache.add(key, 0, 3600)
+    try:
+        used = cache.incr(key)
+    except ValueError:  # expired between the two calls
+        cache.set(key, 1, 3600)
+        used = 1
+    if used > VOICE_REQUESTS_PER_HOUR:
+        return JsonResponse({"error": "Too many voice requests. Please try again later."}, status=429)
+    return None
+
 
 # Create your views here.
 
@@ -86,13 +122,24 @@ def ask_agent(request):
                     return JsonResponse({"error": "Invalid file type. Only images are allowed."}, status=400)
                 if image.size > 5 * 1024 * 1024:
                     return JsonResponse({"error": "Image file too large (max 5MB)."}, status=400)
-            if 'resume_data' in request.FILES:
-                resume_data = json.loads(request.FILES['resume_data'].read().decode())
-            elif 'resume_data' in request.POST:
-                resume_data = json.loads(request.POST['resume_data'])
+                image_extension = _image_extension(image)
+                if image_extension is None:
+                    return JsonResponse({"error": "That photo couldn't be read. Please use a JPG, PNG, WEBP or GIF."}, status=400)
+            try:
+                if 'resume_data' in request.FILES:
+                    resume_data = json.loads(request.FILES['resume_data'].read().decode())
+                elif 'resume_data' in request.POST:
+                    resume_data = json.loads(request.POST['resume_data'])
+            except ValueError:  # malformed request, not an agent failure
+                return JsonResponse({"error": "Invalid resume_data."}, status=400)
             save_only = request.POST.get('save_only', 'false') == 'true'
         elif content_type == 'application/json':
-            data = json.loads(request.body)
+            try:
+                data = json.loads(request.body)
+            except ValueError:
+                data = None
+            if not isinstance(data, dict) or not isinstance(data.get("message", ""), str):
+                return JsonResponse({"error": "Invalid JSON body."}, status=400)
             message = data.get("message", "")
             resume_data = data.get('resume_data')
             save_only = data.get('save_only', False)
@@ -108,7 +155,7 @@ def ask_agent(request):
             photo_url = ""
             if image:
                 chat_image = ChatImage.objects.create(user=request.user)
-                chat_image.image.save(f"user_{user_id}_ticket_{takeover.pk}_{timezone.now():%Y%m%d%H%M%S}_{image.name}", image, save=True)
+                chat_image.image.save(f"user_{user_id}_ticket_{takeover.pk}_{timezone.now():%Y%m%d%H%M%S}.{image_extension}", image, save=True)
                 photo_url = request.build_absolute_uri(chat_image.image.url)
             if not message and not photo_url:
                 return JsonResponse({"error": "Empty message."}, status=400)
@@ -315,7 +362,14 @@ def stt(request):
     audio_file = request.FILES.get("audio")
     if not audio_file:
         return JsonResponse({"error": "No audio file provided"}, status=400)
-    
+    if audio_file.size == 0:
+        return JsonResponse({"error": "No sound was recorded. Please try again."}, status=400)
+    if audio_file.size > MAX_AUDIO_BYTES:
+        return JsonResponse({"error": "Recording too long. Please send a shorter one."}, status=400)
+    denied = _voice_denied(request, "stt")
+    if denied:
+        return denied
+
     try:
         transcription = elevenlabs.speech_to_text.convert(
             file = audio_file,
@@ -325,6 +379,11 @@ def stt(request):
             diarize=True, # Whether to annotate who is speaking
         )
         return JsonResponse({"text": transcription.text})
+    except ApiError as e:
+        if e.status_code == 400:  # ElevenLabs couldn't read the recording
+            return JsonResponse({"error": "That recording couldn't be read. Please try again."}, status=400)
+        log_agent_error(e, source="stt", user=request.user)
+        return JsonResponse({"error": "Could not transcribe audio. Please try again."}, status=500)
     except Exception as e:
         log_agent_error(e, source="stt",
                         user=request.user if request.user.is_authenticated else None)
@@ -337,6 +396,11 @@ def tts(request):
     text = request.POST.get("text")
     if not text:
         return JsonResponse({"error": "No text provided"}, status=400)
+    if len(text) > MAX_TTS_CHARS:
+        return JsonResponse({"error": "Text too long."}, status=400)
+    denied = _voice_denied(request, "tts")
+    if denied:
+        return denied
     try:
         audio = elevenlabs.text_to_speech.convert(
             text=text,

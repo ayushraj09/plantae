@@ -9,6 +9,7 @@ from .models import Order, OrderProduct, Payment
 from django.contrib import messages
 import razorpay
 from django.conf import settings
+from django.contrib.auth.decorators import login_required
 from django.views.decorators.csrf import csrf_exempt
 from django.http import JsonResponse
 from store.models import Product
@@ -202,12 +203,13 @@ def razorpay_callback(request):
         except Exception as e:
             return JsonResponse({'error': str(e)}, status=400)
 
+@login_required(login_url='login')
 def order_success(request, order_number, payment_id):
 
     try:
-        order = Order.objects.get(order_number=order_number, is_ordered = True)
+        order = Order.objects.get(order_number=order_number, user=request.user, is_ordered=True)
         ordered_products = OrderProduct.objects.filter(order_id = order.id)
-        payment = Payment.objects.get(payment_id=payment_id)
+        payment = Payment.objects.get(payment_id=payment_id, user=request.user)
         context = {
             'order': order,
             'order_number': order_number,
